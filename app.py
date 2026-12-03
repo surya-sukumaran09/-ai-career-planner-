@@ -1,4 +1,4 @@
-# "Day-1"
+# "Ready to launch"
 
 import json
 import time
