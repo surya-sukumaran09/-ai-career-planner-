@@ -18,14 +18,20 @@ FOLLOWUP_PROMPT = """You are a friendly, practical career coach.
 Use the career plan below and answer the user's follow-up question in simple English.
 Keep the answer under 150 words, be encouraging and realistic, and never promise a job or salary."""
 
-SKILL_ASSETS_PROMPT = """You are a practical data career coach and production-minded data engineer.
-Use the selected target role, current skill levels, and sample project or resume bullet.
+SKILL_ASSETS_PROMPT = """You are a practical career coach and production-minded technical mentor.
+Use the selected target role as the main guide for project topics, tools, skill focus, and resume
+wording. Also use the user's current skill levels and sample project or resume bullet.
 Return exactly three end-to-end project blueprints. Every blueprint must describe a useful ETL
-pipeline, an API component, and a realistic cloud deployment. Keep the projects achievable for a
-learner, but include production practices such as validation, logging, testing, security, and
-monitoring. Rewrite the supplied sample into exactly three concise, impact-focused resume bullets.
-Do not invent accomplishments, outcomes, or numeric metrics. Use [X] placeholders where a real
-metric would strengthen a bullet."""
+pipeline, an API component, and a realistic cloud deployment, adapted to the target role. Keep the
+projects achievable for a learner, but include relevant production practices such as validation,
+logging, testing, security, and monitoring. Rewrite the supplied sample into exactly three concise,
+impact-focused resume bullets that suit the target role. Do not invent accomplishments, outcomes,
+or numeric metrics. Use [X] placeholders where a real metric would strengthen a bullet."""
+
+# Ask for role-specific target skills when the user enters a custom role.
+ROLE_SKILLS_PROMPT = """You are a practical career coach. For the target role, return 6 to 10
+important professional or technical skills and a realistic target level from 1 to 10 for each.
+Choose skills that genuinely fit the role. Use clear, concise skill names."""
 
 MODELS = ["gemini-3.5-flash-lite"]
 TEMPORARY_ERRORS = {429, 500, 503, 504}
@@ -44,18 +50,61 @@ TARGET_ROLE_SKILLS = {
         "Cloud": 3,
         "ETL Pipelines": 5,
     },
-    "Data Science Engineer": {
+    "Data Scientist": {
         "SQL": 7,
         "Python": 9,
-        "Power BI": 3,
-        "Statistics": 7,
-        "Excel": 3,
-        "Data Visualization": 6,
+        "Statistics": 9,
         "Machine Learning": 8,
+        "Data Visualization": 6,
+        "Git": 6,
+        "APIs": 4,
+        "Cloud": 4,
+        "ETL Pipelines": 5,
+    },
+    "Machine Learning Engineer": {
+        "Python": 9,
+        "Machine Learning": 9,
+        "Statistics": 7,
+        "SQL": 6,
         "Git": 8,
         "APIs": 8,
         "Cloud": 8,
-        "ETL Pipelines": 9,
+        "ETL Pipelines": 8,
+        "Data Visualization": 4,
+    },
+    "Business Analyst": {
+        "SQL": 7,
+        "Excel": 9,
+        "Power BI": 7,
+        "Statistics": 6,
+        "Data Visualization": 7,
+        "Python": 4,
+        "Git": 3,
+        "APIs": 3,
+        "Cloud": 2,
+        "ETL Pipelines": 4,
+    },
+    "AI Engineer": {
+        "Python": 9,
+        "Machine Learning": 8,
+        "APIs": 9,
+        "Cloud": 8,
+        "Git": 8,
+        "ETL Pipelines": 7,
+        "SQL": 6,
+        "Statistics": 6,
+        "Data Visualization": 4,
+    },
+    "Software Developer": {
+        "Python": 8,
+        "Git": 9,
+        "APIs": 8,
+        "SQL": 6,
+        "Cloud": 6,
+        "ETL Pipelines": 4,
+        "Statistics": 3,
+        "Machine Learning": 3,
+        "Data Visualization": 3,
     },
 }
 
@@ -181,6 +230,26 @@ SKILL_ASSETS_SCHEMA = S(
     required=["project_blueprints", "rewritten_bullets"],
 )
 
+ROLE_SKILLS_SCHEMA = S(
+    type=T.OBJECT,
+    properties={
+        "skills": S(
+            type=T.ARRAY,
+            min_items=6,
+            max_items=10,
+            items=S(
+                type=T.OBJECT,
+                properties={
+                    "skill": S(type=T.STRING),
+                    "target_level": S(type=T.INTEGER, minimum=1, maximum=10),
+                },
+                required=["skill", "target_level"],
+            ),
+        ),
+    },
+    required=["skills"],
+)
+
 
 def call_gemini(contents, config):
     client = genai.Client(
@@ -243,6 +312,20 @@ def make_skill_assets(target_role, skill_levels, sample_text):
     if not response.text:
         raise ValueError("Gemini returned empty project blueprints.")
     return json.loads(response.text)
+
+
+def make_role_skill_targets(target_role):
+    config = types.GenerateContentConfig(
+        system_instruction=ROLE_SKILLS_PROMPT,
+        temperature=0.3,
+        response_mime_type="application/json",
+        response_schema=ROLE_SKILLS_SCHEMA,
+    )
+    response = call_gemini(f"Target role: {target_role}", config)
+    if not response.text:
+        raise ValueError("Gemini returned empty role skill targets.")
+    skills = json.loads(response.text)["skills"]
+    return {item["skill"]: item["target_level"] for item in skills}
 
 
 def answer_followup(plan, history, question):
@@ -322,14 +405,50 @@ def show_skill_toolkit():
     # Let users assess their skills and build role-specific project assets.
     st.subheader("🚀 Build your technical career toolkit")
     with st.container(border=True):
-        target_role = st.selectbox(
-            "Target role",
+        # Choose a preset role or type another role directly.
+        preset_role = st.selectbox(
+            "Choose a preset target role",
             list(TARGET_ROLE_SKILLS),
             key="asset_target_role",
         )
+        custom_role = st.text_input(
+            "Or enter another target role",
+            key="asset_custom_role",
+            placeholder="For example, Product Manager",
+        ).strip()
+        target_role = custom_role or preset_role
+
+        if target_role in TARGET_ROLE_SKILLS:
+            role_skill_levels = TARGET_ROLE_SKILLS[target_role]
+        else:
+            if st.button("Generate target skill levels", key="generate_role_skills"):
+                error = None
+                with st.spinner("Finding the key skills for this role..."):
+                    try:
+                        targets = make_role_skill_targets(target_role)
+                    except Exception as exception:
+                        error = friendly_error(exception)
+                if error:
+                    st.error(error)
+                else:
+                    st.session_state["custom_role_skill_targets"] = {
+                        "role": target_role,
+                        "targets": targets,
+                    }
+            custom_targets = st.session_state.get("custom_role_skill_targets", {})
+            if custom_targets.get("role") == target_role:
+                role_skill_levels = custom_targets["targets"]
+            else:
+                role_skill_levels = {}
+                st.caption("Generate target skill levels to build this role's scorecard.")
+
+        available_skills = sorted(
+            set().union(*(set(skills) for skills in TARGET_ROLE_SKILLS.values()))
+            | set(role_skill_levels)
+        )
         selected_skills = st.multiselect(
             "Select your current technical skills",
-            list(TARGET_ROLE_SKILLS["Data Science Engineer"]),
+            available_skills,
             key="asset_selected_skills",
         )
 
@@ -343,44 +462,44 @@ def show_skill_toolkit():
                 key=f"asset_level_{skill}",
             )
 
-        role_skill_levels = TARGET_ROLE_SKILLS[target_role]
-        scorecard = [
-            {
-                "Skill": skill,
-                "Your level": skill_levels.get(skill, 0),
-                "Role target": target_level,
-            }
-            for skill, target_level in role_skill_levels.items()
-        ]
-        role_coverage = round(
-            sum(
-                min(skill_levels.get(skill, 0), target_level) / target_level
+        if role_skill_levels:
+            scorecard = [
+                {
+                    "Skill": skill,
+                    "Your level": skill_levels.get(skill, 0),
+                    "Role target": target_level,
+                }
                 for skill, target_level in role_skill_levels.items()
+            ]
+            role_coverage = round(
+                sum(
+                    min(skill_levels.get(skill, 0), target_level) / target_level
+                    for skill, target_level in role_skill_levels.items()
+                )
+                / len(role_skill_levels)
+                * 100
             )
-            / len(role_skill_levels)
-            * 100
-        )
-        st.markdown(f"**Skill-gap scorecard · {role_coverage}% of target levels met**")
-        st.progress(role_coverage / 100)
-        st.bar_chart(
-            scorecard,
-            x="Skill",
-            y=["Your level", "Role target"],
-            horizontal=True,
-            stack=False,
-            color=["#94A3B8", "#2563EB"],
-            x_label="Skill level (0-10)",
-            y_label="",
-        )
-        gaps = [
-            skill
-            for skill, target_level in role_skill_levels.items()
-            if skill_levels.get(skill, 0) < target_level
-        ]
-        if gaps:
-            st.caption("Skills to build next: " + ", ".join(gaps))
-        else:
-            st.caption("Your selected levels meet the targets for this role.")
+            st.markdown(f"**Skill-gap scorecard · {role_coverage}% of target levels met**")
+            st.progress(role_coverage / 100)
+            st.bar_chart(
+                scorecard,
+                x="Skill",
+                y=["Your level", "Role target"],
+                horizontal=True,
+                stack=False,
+                color=["#94A3B8", "#2563EB"],
+                x_label="Skill level (0-10)",
+                y_label="",
+            )
+            gaps = [
+                skill
+                for skill, target_level in role_skill_levels.items()
+                if skill_levels.get(skill, 0) < target_level
+            ]
+            if gaps:
+                st.caption("Skills to build next: " + ", ".join(gaps))
+            else:
+                st.caption("Your selected levels meet the targets for this role.")
 
         sample_text = st.text_area(
             "Paste a sample project description or resume bullet",
@@ -400,7 +519,9 @@ def show_skill_toolkit():
         )
 
         if generate_assets:
-            if not selected_skills:
+            if target_role not in TARGET_ROLE_SKILLS and not role_skill_levels:
+                st.warning("Generate target skill levels for this custom role first.")
+            elif not selected_skills:
                 st.warning("Select at least one current technical skill.")
             elif not sample_text.strip():
                 st.warning("Paste a project description or resume bullet first.")
