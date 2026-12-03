@@ -18,9 +18,46 @@ FOLLOWUP_PROMPT = """You are a friendly, practical career coach.
 Use the career plan below and answer the user's follow-up question in simple English.
 Keep the answer under 150 words, be encouraging and realistic, and never promise a job or salary."""
 
+SKILL_ASSETS_PROMPT = """You are a practical data career coach and production-minded data engineer.
+Use the selected target role, current skill levels, and sample project or resume bullet.
+Return exactly three end-to-end project blueprints. Every blueprint must describe a useful ETL
+pipeline, an API component, and a realistic cloud deployment. Keep the projects achievable for a
+learner, but include production practices such as validation, logging, testing, security, and
+monitoring. Rewrite the supplied sample into exactly three concise, impact-focused resume bullets.
+Do not invent accomplishments, outcomes, or numeric metrics. Use [X] placeholders where a real
+metric would strengthen a bullet."""
+
 MODELS = ["gemini-3.5-flash-lite"]
 TEMPORARY_ERRORS = {429, 500, 503, 504}
 MAX_RESUME_MB = 15
+TARGET_ROLE_SKILLS = {
+    "Data Analyst": {
+        "SQL": 8,
+        "Python": 6,
+        "Power BI": 8,
+        "Statistics": 6,
+        "Excel": 7,
+        "Data Visualization": 8,
+        "Machine Learning": 3,
+        "Git": 4,
+        "APIs": 3,
+        "Cloud": 3,
+        "ETL Pipelines": 5,
+    },
+    "Data Science Engineer": {
+        "SQL": 7,
+        "Python": 9,
+        "Power BI": 3,
+        "Statistics": 7,
+        "Excel": 3,
+        "Data Visualization": 6,
+        "Machine Learning": 8,
+        "Git": 8,
+        "APIs": 8,
+        "Cloud": 8,
+        "ETL Pipelines": 9,
+    },
+}
 
 st.set_page_config(page_title="AI Career Planner", page_icon="🎯", layout="centered")
 
@@ -107,6 +144,43 @@ ROADMAP_TABS = [
     ("days_61_90", "Days 61-90"),
 ]
 
+SKILL_ASSETS_SCHEMA = S(
+    type=T.OBJECT,
+    properties={
+        "project_blueprints": S(
+            type=T.ARRAY,
+            min_items=3,
+            max_items=3,
+            items=S(
+                type=T.OBJECT,
+                properties={
+                    "title": S(type=T.STRING),
+                    "business_goal": S(type=T.STRING),
+                    "etl_pipeline": S(type=T.STRING),
+                    "api_design": S(type=T.STRING),
+                    "cloud_deployment": S(type=T.STRING),
+                    "production_checks": S(type=T.STRING),
+                },
+                required=[
+                    "title",
+                    "business_goal",
+                    "etl_pipeline",
+                    "api_design",
+                    "cloud_deployment",
+                    "production_checks",
+                ],
+            ),
+        ),
+        "rewritten_bullets": S(
+            type=T.ARRAY,
+            min_items=3,
+            max_items=3,
+            items=S(type=T.STRING),
+        ),
+    },
+    required=["project_blueprints", "rewritten_bullets"],
+)
+
 
 def call_gemini(contents, config):
     client = genai.Client(
@@ -150,6 +224,24 @@ def make_plan(profile_text, resume_bytes):
     response = call_gemini(contents, config)
     if not response.text:
         raise ValueError("Gemini returned an empty career plan.")
+    return json.loads(response.text)
+
+
+def make_skill_assets(target_role, skill_levels, sample_text):
+    profile = (
+        f"Target role: {target_role}\n"
+        f"Current skills and self-rated levels (0-10): {json.dumps(skill_levels)}\n"
+        f"Sample project or resume bullet:\n{sample_text}"
+    )
+    config = types.GenerateContentConfig(
+        system_instruction=SKILL_ASSETS_PROMPT,
+        temperature=0.7,
+        response_mime_type="application/json",
+        response_schema=SKILL_ASSETS_SCHEMA,
+    )
+    response = call_gemini(profile, config)
+    if not response.text:
+        raise ValueError("Gemini returned empty project blueprints.")
     return json.loads(response.text)
 
 
@@ -224,6 +316,131 @@ def plan_to_markdown(plan, name):
 
     lines += ["---", "_AI suggestions, not guarantees._"]
     return "\n".join(lines)
+
+
+def show_skill_toolkit():
+    # Let users assess their skills and build role-specific project assets.
+    st.subheader("🚀 Build your technical career toolkit")
+    with st.container(border=True):
+        target_role = st.selectbox(
+            "Target role",
+            list(TARGET_ROLE_SKILLS),
+            key="asset_target_role",
+        )
+        selected_skills = st.multiselect(
+            "Select your current technical skills",
+            list(TARGET_ROLE_SKILLS["Data Science Engineer"]),
+            key="asset_selected_skills",
+        )
+
+        skill_levels = {}
+        for skill in selected_skills:
+            skill_levels[skill] = st.slider(
+                f"Your current level in {skill}",
+                min_value=0,
+                max_value=10,
+                value=5,
+                key=f"asset_level_{skill}",
+            )
+
+        role_skill_levels = TARGET_ROLE_SKILLS[target_role]
+        scorecard = [
+            {
+                "Skill": skill,
+                "Your level": skill_levels.get(skill, 0),
+                "Role target": target_level,
+            }
+            for skill, target_level in role_skill_levels.items()
+        ]
+        role_coverage = round(
+            sum(
+                min(skill_levels.get(skill, 0), target_level) / target_level
+                for skill, target_level in role_skill_levels.items()
+            )
+            / len(role_skill_levels)
+            * 100
+        )
+        st.markdown(f"**Skill-gap scorecard · {role_coverage}% of target levels met**")
+        st.progress(role_coverage / 100)
+        st.bar_chart(
+            scorecard,
+            x="Skill",
+            y=["Your level", "Role target"],
+            horizontal=True,
+            stack=False,
+            color=["#94A3B8", "#2563EB"],
+            x_label="Skill level (0-10)",
+            y_label="",
+        )
+        gaps = [
+            skill
+            for skill, target_level in role_skill_levels.items()
+            if skill_levels.get(skill, 0) < target_level
+        ]
+        if gaps:
+            st.caption("Skills to build next: " + ", ".join(gaps))
+        else:
+            st.caption("Your selected levels meet the targets for this role.")
+
+        sample_text = st.text_area(
+            "Paste a sample project description or resume bullet",
+            key="asset_sample_text",
+            placeholder="Describe what you built, the tools you used, and the result.",
+        )
+
+        current_asset_input = (
+            target_role,
+            tuple(sorted(skill_levels.items())),
+            sample_text.strip(),
+        )
+        generate_assets = st.button(
+            "Create project blueprints and resume bullets",
+            type="primary",
+            key="generate_skill_assets",
+        )
+
+        if generate_assets:
+            if not selected_skills:
+                st.warning("Select at least one current technical skill.")
+            elif not sample_text.strip():
+                st.warning("Paste a project description or resume bullet first.")
+            else:
+                error = None
+                with st.spinner("Building your technical career toolkit..."):
+                    try:
+                        assets = make_skill_assets(
+                            target_role,
+                            skill_levels,
+                            sample_text.strip(),
+                        )
+                    except Exception as exception:
+                        error = friendly_error(exception)
+
+                if error:
+                    st.error(error)
+                else:
+                    st.session_state["skill_assets"] = assets
+                    st.session_state["skill_assets_input"] = current_asset_input
+
+        if st.session_state.get("skill_assets_input") == current_asset_input:
+            assets = st.session_state["skill_assets"]
+            st.markdown("### Three production project blueprints")
+            for index, blueprint in enumerate(assets["project_blueprints"], start=1):
+                with st.container(border=True):
+                    st.markdown(f"#### Project {index}: {blueprint['title']}")
+                    st.write(blueprint["business_goal"])
+                    st.markdown(f"**ETL pipeline:** {blueprint['etl_pipeline']}")
+                    st.markdown(f"**API design:** {blueprint['api_design']}")
+                    st.markdown(
+                        f"**Cloud deployment:** {blueprint['cloud_deployment']}"
+                    )
+                    st.markdown(
+                        f"**Production checks:** {blueprint['production_checks']}"
+                    )
+
+            st.markdown("### Impact-focused resume bullet rewrites")
+            for bullet in assets["rewritten_bullets"]:
+                st.markdown(f"- {bullet}")
 
 
 st.markdown(
@@ -400,6 +617,8 @@ if "plan" in st.session_state:
                 )
             st.info(f"🛠️ **Mini project:** {block['mini_project']}")
 
+    show_skill_toolkit()
+
     st.download_button(
         "⬇️ Download my plan",
         data=plan_to_markdown(plan, st.session_state["plan_name"]),
@@ -427,6 +646,8 @@ if "plan" in st.session_state:
     for who, text in history:
         with st.chat_message("user" if who == "You" else "assistant"):
             st.markdown(text)
+else:
+    show_skill_toolkit()
 
 st.divider()
 st.markdown(
